@@ -1,0 +1,376 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Project NAYAN — Phase 1 Eye Detection</title>
+  <meta name="description" content="Local-only eye-movement detection and calibration prototype for Project NAYAN on Android tablets." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="top-bar">
+      <div class="brand-group">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 28 28" width="24" height="24" fill="none">
+            <path d="M2.5 14C5.5 8.5 9.5 6 14 6C18.5 6 22.5 8.5 25.5 14C22.5 19.5 18.5 22 14 22C9.5 22 5.5 19.5 2.5 14Z" stroke="currentColor" stroke-width="2" stroke-linejoin="round" />
+            <circle cx="14" cy="14" r="4.2" stroke="currentColor" stroke-width="2" />
+            <circle cx="14" cy="14" r="1.6" fill="currentColor" />
+          </svg>
+        </div>
+        <div class="brand-text">
+          <h1>Project NAYAN</h1>
+          <p class="subtitle">Phase 1 · Live Eye Detection &amp; Direction Test</p>
+        </div>
+      </div>
+
+      <div class="top-actions">
+        <div class="privacy-chip" title="Camera frames stay in browser memory and are never uploaded or recorded">
+          <span class="privacy-dot" aria-hidden="true"></span>
+          <span>Local only · No video saved</span>
+        </div>
+
+        <button id="btnWakeLock" class="btn btn-secondary btn-sm" type="button" aria-pressed="false" title="Keep tablet screen awake during testing">
+          Keep Awake
+        </button>
+        <button id="btnAudio" class="btn btn-secondary btn-sm" type="button" aria-pressed="true" title="Soft audio cues during calibration and tests">
+          Sound: On
+        </button>
+        <button id="btnCameraToggle" class="btn btn-primary" type="button">
+          Start Camera
+        </button>
+      </div>
+    </header>
+
+    <!-- Status Banner (only shown for errors, model loading, or secure-context warning) -->
+    <div id="statusBanner" class="status-banner hidden" role="status" aria-live="polite">
+      <span id="statusBannerText"></span>
+    </div>
+
+    <!-- Main Two-Column Tablet Workspace -->
+    <main class="workspace">
+      <!-- Left Stage: Camera Feed + Dual Magnified Eye Loupes + Camera Controls -->
+      <section class="stage-column" aria-label="Camera preview and eye detection">
+        <div class="card camera-card">
+          <div class="camera-header">
+            <div class="live-status-group">
+              <span id="trackingStateBadge" class="state-badge state-idle">Camera Off</span>
+              <span id="delegateBadge" class="meta-chip hidden">—</span>
+              <span id="headRollWarning" class="warn-chip hidden">Head tilted</span>
+            </div>
+
+            <div class="camera-header-controls">
+              <label class="inline-control" for="resPreset" title="Requested camera resolution (actual delivered values are shown below)">
+                <span class="sr-only">Resolution preset</span>
+                <select id="resPreset" class="select-compact">
+                  <option value="max">Auto / Max</option>
+                  <option value="1080p">1080p (1920×1080)</option>
+                  <option value="720p">720p (1280×720)</option>
+                  <option value="480p">480p (640×480)</option>
+                </select>
+              </label>
+
+              <select id="cameraSelect" class="select-compact hidden" aria-label="Select camera"></select>
+
+              <button id="btnMirror" class="btn btn-ghost btn-sm" type="button" aria-pressed="true" title="Mirror preview so her left is on the left side of the screen (West)">
+                Mirrored
+              </button>
+              <button id="btnGuide" class="btn btn-ghost btn-sm" type="button" aria-pressed="true" title="Show positioning guide oval">
+                Guide
+              </button>
+            </div>
+          </div>
+
+          <!-- Video + Landmark Overlay Viewport -->
+          <div class="video-stage" id="videoStage">
+            <video id="video" playsinline muted autoplay></video>
+            <canvas id="overlay"></canvas>
+
+            <!-- Direction overlay label inside corner for easy reading -->
+            <div class="viewport-direction-pill" id="viewportDirPill" aria-live="polite">
+              <span class="dir-pill-label" id="viewportDirText">—</span>
+              <span class="dir-pill-sub" id="viewportDirSub">Waiting for camera</span>
+            </div>
+
+            <!-- Subtle compass hints on viewport edges (user perspective) -->
+            <span class="edge-hint edge-n" aria-hidden="true">N</span>
+            <span class="edge-hint edge-s" aria-hidden="true">S</span>
+            <span class="edge-hint edge-w" aria-hidden="true">W · Left</span>
+            <span class="edge-hint edge-e" aria-hidden="true">E · Right</span>
+
+            <!-- Empty state prompt before camera starts -->
+            <div class="viewport-empty" id="viewportEmpty">
+              <div class="empty-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="36" height="36" fill="none" stroke="currentColor" stroke-width="1.6">
+                  <path d="M2 12s3.5-6.5 10-6.5S22 12 22 12s-3.5 6.5-10 6.5S2 12 2 12Z" />
+                  <circle cx="12" cy="12" r="3" />
+                </svg>
+              </div>
+              <p class="empty-title">Tap <strong>Start Camera</strong> to begin local eye detection</p>
+              <p class="empty-note">Position the tablet ~35–50 cm in front of her face in even lighting. No video is stored or sent anywhere.</p>
+            </div>
+          </div>
+
+          <!-- Optional Hardware/Digital Zoom (auto-shown only if camera supports zoom) -->
+          <div id="zoomRow" class="zoom-row hidden">
+            <label for="zoomSlider" class="zoom-label">Camera Zoom <span class="hint-text">(helps on ultra-wide front camera)</span></label>
+            <input id="zoomSlider" type="range" min="1" max="3" step="0.1" value="1" />
+            <span id="zoomValue" class="mono-value">1.0×</span>
+          </div>
+
+          <!-- Dual Magnified Eye Loupes (screen-aligned with mirrored preview above) -->
+          <div class="loupe-strip">
+            <div class="loupe-box">
+              <div class="loupe-head">
+                <span class="loupe-title" id="loupeLeftTitle">Her Left Eye <span class="loupe-side">(screen left)</span></span>
+                <span id="leftEyeMetrics" class="loupe-metric mono-value">— px · EAR —</span>
+              </div>
+              <canvas id="loupeLeft" width="260" height="120"></canvas>
+            </div>
+
+            <div class="loupe-box">
+              <div class="loupe-head">
+                <span class="loupe-title" id="loupeRightTitle">Her Right Eye <span class="loupe-side">(screen right)</span></span>
+                <span id="rightEyeMetrics" class="loupe-metric mono-value">— px · EAR —</span>
+              </div>
+              <canvas id="loupeRight" width="260" height="120"></canvas>
+            </div>
+          </div>
+        </div>
+
+        <!-- Compact Actual Camera Metrics Card -->
+        <div class="card metrics-card">
+          <div class="metrics-grid">
+            <div class="metric-item">
+              <span class="metric-label">Actual Stream</span>
+              <span id="metricRes" class="metric-value mono-value">—</span>
+            </div>
+            <div class="metric-item">
+              <span class="metric-label">Tracking FPS</span>
+              <span id="metricFps" class="metric-value mono-value">—</span>
+            </div>
+            <div class="metric-item">
+              <span class="metric-label">Iris Width</span>
+              <span id="metricIris" class="metric-value mono-value">—</span>
+            </div>
+            <div class="metric-item">
+              <span class="metric-label">Blink / EAR</span>
+              <span id="metricEar" class="metric-value mono-value">—</span>
+            </div>
+            <div class="metric-item">
+              <span class="metric-label">Vector (dx, dy)</span>
+              <span id="metricVec" class="metric-value mono-value">—</span>
+            </div>
+          </div>
+
+          <details class="capabilities-details">
+            <summary>Inspect detected camera capabilities &amp; tuning</summary>
+            <div class="details-body">
+              <div class="tuning-row">
+                <label for="smoothingSlider">Smoothing</label>
+                <input id="smoothingSlider" type="range" min="0.1" max="0.9" step="0.05" value="0.45" />
+                <span id="smoothingValue" class="mono-value">0.45</span>
+              </div>
+              <div class="tuning-row">
+                <label for="deadzoneSlider">Center deadzone</label>
+                <input id="deadzoneSlider" type="range" min="0.015" max="0.12" step="0.005" value="0.035" />
+                <span id="deadzoneValue" class="mono-value">0.035</span>
+              </div>
+              <div class="tuning-row">
+                <label for="blinkSlider">Blink EAR limit</label>
+                <input id="blinkSlider" type="range" min="0.08" max="0.28" step="0.01" value="0.17" />
+                <span id="blinkValue" class="mono-value">0.17</span>
+              </div>
+              <pre id="capabilitiesPre" class="cap-pre">Start camera to read actual getSettings() and getCapabilities().</pre>
+            </div>
+          </details>
+        </div>
+      </section>
+
+      <!-- Right Panel: 8-Direction Compass + Caregiver Modes (Live / Calibrate / Test) -->
+      <aside class="control-column" aria-label="Eye direction display and calibration">
+        <!-- Real-Time 8-Direction Compass Card -->
+        <div class="card compass-card">
+          <div class="card-head">
+            <div>
+              <h2>Estimated Eye Direction</h2>
+              <p id="modeDescription" class="card-sub">Uncalibrated mode · Tap “Set Center” while looking straight ahead</p>
+            </div>
+            <span id="calibrationStatusChip" class="meta-chip">Raw</span>
+          </div>
+
+          <!-- Large Active Readout -->
+          <div class="direction-readout" id="directionReadout">
+            <div class="readout-main">
+              <span class="readout-dir" id="readoutDir">—</span>
+              <span class="readout-conf" id="readoutConf">No face detected</span>
+            </div>
+            <div class="confidence-track" aria-hidden="true">
+              <div class="confidence-fill" id="confidenceFill"></div>
+            </div>
+          </div>
+
+          <!-- 8-Direction Compass Grid with live iris dot overlay -->
+          <div class="compass-wrap">
+            <div class="compass-grid" id="compassGrid" role="group" aria-label="Eight eye directions">
+              <button type="button" class="dir-tile" data-dir="NW"><span class="tile-arrow">↖</span><span class="tile-code">NW</span><span class="tile-name">Up-Left</span></button>
+              <button type="button" class="dir-tile" data-dir="N"><span class="tile-arrow">↑</span><span class="tile-code">N</span><span class="tile-name">Up</span></button>
+              <button type="button" class="dir-tile" data-dir="NE"><span class="tile-arrow">↗</span><span class="tile-code">NE</span><span class="tile-name">Up-Right</span></button>
+
+              <button type="button" class="dir-tile" data-dir="W"><span class="tile-arrow">←</span><span class="tile-code">W</span><span class="tile-name">Left</span></button>
+              <button type="button" class="dir-tile dir-center" data-dir="C"><span class="tile-arrow">•</span><span class="tile-code">C</span><span class="tile-name">Center</span></button>
+              <button type="button" class="dir-tile" data-dir="E"><span class="tile-arrow">→</span><span class="tile-code">E</span><span class="tile-name">Right</span></button>
+
+              <button type="button" class="dir-tile" data-dir="SW"><span class="tile-arrow">↙</span><span class="tile-code">SW</span><span class="tile-name">Down-Left</span></button>
+              <button type="button" class="dir-tile" data-dir="S"><span class="tile-arrow">↓</span><span class="tile-code">S</span><span class="tile-name">Down</span></button>
+              <button type="button" class="dir-tile" data-dir="SE"><span class="tile-arrow">↘</span><span class="tile-code">SE</span><span class="tile-name">Down-Right</span></button>
+            </div>
+            <!-- Live relative vector indicator canvas over compass -->
+            <canvas id="vectorCanvas" class="vector-canvas" width="320" height="320" aria-hidden="true"></canvas>
+          </div>
+        </div>
+
+        <!-- Caregiver Mode Tabs -->
+        <div class="card mode-card">
+          <div class="mode-tabs" role="tablist" aria-label="Operating mode">
+            <button type="button" role="tab" class="tab-btn active" id="tabLive" data-mode="live" aria-selected="true">Live</button>
+            <button type="button" role="tab" class="tab-btn" id="tabCalibrate" data-mode="calibrate" aria-selected="false">Calibrate</button>
+            <button type="button" role="tab" class="tab-btn" id="tabTest" data-mode="test" aria-selected="false">Test Round</button>
+          </div>
+
+          <!-- LIVE PANEL -->
+          <div class="mode-panel" id="panelLive">
+            <p class="panel-intro">
+              Use this screen to confirm that the camera locks onto both irises clearly and responds smoothly when she looks in each direction.
+            </p>
+            <div class="button-row">
+              <button id="btnSetCenter" class="btn btn-primary btn-block" type="button" disabled>
+                Set Center (Neutral Gaze)
+              </button>
+            </div>
+            <div class="button-row two-col">
+              <button id="btnGoCalibrate" class="btn btn-secondary" type="button">
+                Start Calibration
+              </button>
+              <button id="btnResetCal" class="btn btn-ghost" type="button">
+                Reset Calibration
+              </button>
+            </div>
+            <div class="checklist-box">
+              <p class="checklist-title">Quick caregiver check</p>
+              <ul>
+                <li>Even light on her face (avoid bright window behind her).</li>
+                <li>Both iris circles stay centered on the pupils in the eye zoom views.</li>
+                <li>Check <strong>Down (S / SE / SW)</strong> carefully—eyelids may cover part of the iris.</li>
+              </ul>
+            </div>
+          </div>
+
+          <!-- CALIBRATE PANEL -->
+          <div class="mode-panel hidden" id="panelCalibrate">
+            <div class="cal-step-box">
+              <div class="cal-step-header">
+                <span class="cal-progress" id="calProgress">Step 1 of 10</span>
+                <button id="btnCalAuto" class="btn btn-ghost btn-xs" type="button" aria-pressed="false">Auto 2s: Off</button>
+              </div>
+              <div class="cal-target-display">
+                <span class="cal-target-arrow" id="calTargetArrow">•</span>
+                <div>
+                  <div class="cal-target-name" id="calTargetName">Center</div>
+                  <div class="cal-target-hint" id="calTargetHint">Ask her to look comfortably straight ahead at the screen center.</div>
+                </div>
+              </div>
+              <div class="capture-bar-track" aria-hidden="true">
+                <div class="capture-bar-fill" id="calCaptureFill"></div>
+              </div>
+              <div class="button-row two-col">
+                <button id="btnCalCapture" class="btn btn-primary" type="button" disabled>
+                  Capture (~1s)
+                </button>
+                <button id="btnCalSkip" class="btn btn-secondary" type="button">
+                  Next
+                </button>
+              </div>
+            </div>
+
+            <p class="panel-note">
+              Tip: You can tap any direction tile on the compass above to re-capture just that one direction. Calibration stays only on this tablet.
+            </p>
+            <div class="button-row two-col">
+              <button id="btnCalBack" class="btn btn-ghost" type="button">Previous</button>
+              <button id="btnCalReset" class="btn btn-ghost" type="button">Clear All</button>
+            </div>
+          </div>
+
+          <!-- TEST ROUND PANEL -->
+          <div class="mode-panel hidden" id="panelTest">
+            <div class="test-header-row">
+              <label class="toggle-inline">
+                <input id="chkDirectTransitions" type="checkbox" checked />
+                <span>Direct transitions (no center prompt between)</span>
+              </label>
+            </div>
+
+            <div id="testIdleBox">
+              <p class="panel-intro">
+                Runs a short randomized round (16 prompts: 2 per direction) to measure how accurately the camera separates her 8 directions. Stop anytime if she feels tired.
+              </p>
+              <button id="btnStartTest" class="btn btn-primary btn-block" type="button" disabled>
+                Start 16-Prompt Test
+              </button>
+            </div>
+
+            <div id="testActiveBox" class="hidden">
+              <div class="cal-step-box">
+                <div class="cal-step-header">
+                  <span class="cal-progress" id="testProgress">Prompt 1 of 16</span>
+                  <span class="mono-value" id="testScoreLive">0 / 0</span>
+                </div>
+                <div class="cal-target-display">
+                  <span class="cal-target-arrow" id="testTargetArrow">↑</span>
+                  <div>
+                    <div class="cal-target-name" id="testTargetName">Look North (Up)</div>
+                    <div class="cal-target-hint" id="testLiveGuess">Current guess: —</div>
+                  </div>
+                </div>
+                <div class="button-row two-col">
+                  <button id="btnTestRecord" class="btn btn-primary" type="button">
+                    Record Hold
+                  </button>
+                  <button id="btnTestStop" class="btn btn-secondary" type="button">
+                    Finish
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div id="testResultBox" class="test-result-box hidden">
+              <div class="result-summary">
+                <span class="result-big" id="testAccuracyBig">0%</span>
+                <div>
+                  <div class="result-title" id="testSummaryText">0 / 0 correct</div>
+                  <div class="result-sub" id="testWeakestText">No data yet</div>
+                </div>
+              </div>
+              <div class="per-dir-grid" id="testPerDirGrid"></div>
+              <div class="button-row two-col">
+                <button id="btnExportCsv" class="btn btn-secondary" type="button">Export Numeric CSV</button>
+                <button id="btnExportJson" class="btn btn-ghost" type="button">Export JSON</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <!-- Full-screen subtle edge target cue during calibration/testing (optional peripheral highlight) -->
+  <div id="edgeTargetOverlay" class="edge-target-overlay hidden" aria-hidden="true"></div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

@@ -3,8 +3,9 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>Project NAYAN — Phase 1 Eye Detection</title>
+  <title>Project NAYAN — Eye Direction Prototype</title>
   <meta name="description" content="Local-only eye-movement detection and calibration prototype for Project NAYAN on Android tablets." />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 28 28' fill='none'%3E%3Crect width='28' height='28' rx='7' fill='%23e6f4f2'/%3E%3Cpath d='M3.5 14C6.5 9 10 6.5 14 6.5S21.5 9 24.5 14C21.5 19 18 21.5 14 21.5S6.5 19 3.5 14Z' stroke='%230f766e' stroke-width='2' stroke-linejoin='round'/%3E%3Ccircle cx='14' cy='14' r='3.6' stroke='%230f766e' stroke-width='2'/%3E%3Ccircle cx='14' cy='14' r='1.4' fill='%230f766e'/%3E%3C/svg%3E" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
@@ -171,6 +172,13 @@
             <summary>Inspect detected camera capabilities &amp; tuning</summary>
             <div class="details-body">
               <div class="tuning-row">
+                <label for="modelSelect">Direction model</label>
+                <select id="modelSelect" class="select-compact" style="grid-column: span 2;">
+                  <option value="cardinal4" selected>4 directions — UP, RIGHT, DOWN, LEFT (Default)</option>
+                  <option value="compass8">8 directions — Includes diagonals (Experimental)</option>
+                </select>
+              </div>
+              <div class="tuning-row">
                 <label for="smoothingSlider">Smoothing</label>
                 <input id="smoothingSlider" type="range" min="0.1" max="0.9" step="0.05" value="0.45" />
                 <span id="smoothingValue" class="mono-value">0.45</span>
@@ -191,14 +199,14 @@
         </div>
       </section>
 
-      <!-- Right Panel: 8-Direction Compass + Caregiver Modes (Live / Calibrate / Test) -->
+      <!-- Right Panel: Direction Pad + Caregiver Modes (Live / Calibrate / Test) -->
       <aside class="control-column" aria-label="Eye direction display and calibration">
-        <!-- Real-Time 8-Direction Compass Card -->
+        <!-- Real-Time Direction Card -->
         <div class="card compass-card">
           <div class="card-head">
             <div>
               <h2>Estimated Eye Direction</h2>
-              <p id="modeDescription" class="card-sub">Uncalibrated mode · Tap “Set Center” while looking straight ahead</p>
+              <p id="modeDescription" class="card-sub">4-direction mode · Tap “Set Center” while looking straight ahead</p>
             </div>
             <span id="calibrationStatusChip" class="meta-chip">Raw</span>
           </div>
@@ -214,20 +222,20 @@
             </div>
           </div>
 
-          <!-- 8-Direction Compass Grid with live iris dot overlay -->
+          <!-- Modular Compass Grid (4-direction cross by default; diagonals shown if 8-direction preset selected) -->
           <div class="compass-wrap">
-            <div class="compass-grid" id="compassGrid" role="group" aria-label="Eight eye directions">
-              <button type="button" class="dir-tile" data-dir="NW"><span class="tile-arrow">↖</span><span class="tile-code">NW</span><span class="tile-name">Up-Left</span></button>
-              <button type="button" class="dir-tile" data-dir="N"><span class="tile-arrow">↑</span><span class="tile-code">N</span><span class="tile-name">Up</span></button>
-              <button type="button" class="dir-tile" data-dir="NE"><span class="tile-arrow">↗</span><span class="tile-code">NE</span><span class="tile-name">Up-Right</span></button>
+            <div class="compass-grid is-4dir" id="compassGrid" role="group" aria-label="Eye directions">
+              <button type="button" class="dir-tile is-diagonal" data-dir="NW"><span class="tile-arrow">↖</span><span class="tile-code">NW</span><span class="tile-name">Up-Left</span></button>
+              <button type="button" class="dir-tile" data-dir="N"><span class="tile-arrow">↑</span><span class="tile-code">UP</span><span class="tile-name">North</span></button>
+              <button type="button" class="dir-tile is-diagonal" data-dir="NE"><span class="tile-arrow">↗</span><span class="tile-code">NE</span><span class="tile-name">Up-Right</span></button>
 
-              <button type="button" class="dir-tile" data-dir="W"><span class="tile-arrow">←</span><span class="tile-code">W</span><span class="tile-name">Left</span></button>
-              <button type="button" class="dir-tile dir-center" data-dir="C"><span class="tile-arrow">•</span><span class="tile-code">C</span><span class="tile-name">Center</span></button>
-              <button type="button" class="dir-tile" data-dir="E"><span class="tile-arrow">→</span><span class="tile-code">E</span><span class="tile-name">Right</span></button>
+              <button type="button" class="dir-tile" data-dir="W"><span class="tile-arrow">←</span><span class="tile-code">LEFT</span><span class="tile-name">West</span></button>
+              <button type="button" class="dir-tile dir-center" data-dir="C"><span class="tile-arrow">•</span><span class="tile-code">CENTER</span><span class="tile-name">Neutral</span></button>
+              <button type="button" class="dir-tile" data-dir="E"><span class="tile-arrow">→</span><span class="tile-code">RIGHT</span><span class="tile-name">East</span></button>
 
-              <button type="button" class="dir-tile" data-dir="SW"><span class="tile-arrow">↙</span><span class="tile-code">SW</span><span class="tile-name">Down-Left</span></button>
-              <button type="button" class="dir-tile" data-dir="S"><span class="tile-arrow">↓</span><span class="tile-code">S</span><span class="tile-name">Down</span></button>
-              <button type="button" class="dir-tile" data-dir="SE"><span class="tile-arrow">↘</span><span class="tile-code">SE</span><span class="tile-name">Down-Right</span></button>
+              <button type="button" class="dir-tile is-diagonal" data-dir="SW"><span class="tile-arrow">↙</span><span class="tile-code">SW</span><span class="tile-name">Down-Left</span></button>
+              <button type="button" class="dir-tile" data-dir="S"><span class="tile-arrow">↓</span><span class="tile-code">DOWN</span><span class="tile-name">South</span></button>
+              <button type="button" class="dir-tile is-diagonal" data-dir="SE"><span class="tile-arrow">↘</span><span class="tile-code">SE</span><span class="tile-name">Down-Right</span></button>
             </div>
             <!-- Live relative vector indicator canvas over compass -->
             <canvas id="vectorCanvas" class="vector-canvas" width="320" height="320" aria-hidden="true"></canvas>
@@ -244,8 +252,8 @@
 
           <!-- LIVE PANEL -->
           <div class="mode-panel" id="panelLive">
-            <p class="panel-intro">
-              Use this screen to confirm that the camera locks onto both irises clearly and responds smoothly when she looks in each direction.
+            <p class="panel-intro" id="liveIntroText">
+              Focused on <strong>UP, RIGHT, DOWN, and LEFT</strong> for reliable everyday tracking. Confirm both irises lock cleanly in the zoom views above.
             </p>
             <div class="button-row">
               <button id="btnSetCenter" class="btn btn-primary btn-block" type="button" disabled>
@@ -265,7 +273,7 @@
               <ul>
                 <li>Even light on her face (avoid bright window behind her).</li>
                 <li>Both iris circles stay centered on the pupils in the eye zoom views.</li>
-                <li>Check <strong>Down (S / SE / SW)</strong> carefully—eyelids may cover part of the iris.</li>
+                <li>Check <strong>DOWN</strong> vs. <strong>CENTER</strong> and blinking—diagonal directions can be re-enabled anytime under tuning.</li>
               </ul>
             </div>
           </div>
@@ -274,14 +282,14 @@
           <div class="mode-panel hidden" id="panelCalibrate">
             <div class="cal-step-box">
               <div class="cal-step-header">
-                <span class="cal-progress" id="calProgress">Step 1 of 10</span>
+                <span class="cal-progress" id="calProgress">Step 1 of 6</span>
                 <button id="btnCalAuto" class="btn btn-ghost btn-xs" type="button" aria-pressed="false">Auto 2s: Off</button>
               </div>
               <div class="cal-target-display">
                 <span class="cal-target-arrow" id="calTargetArrow">•</span>
                 <div>
-                  <div class="cal-target-name" id="calTargetName">Center</div>
-                  <div class="cal-target-hint" id="calTargetHint">Ask her to look comfortably straight ahead at the screen center.</div>
+                  <div class="cal-target-name" id="calTargetName">CENTER</div>
+                  <div class="cal-target-hint" id="calTargetHint">Look comfortably straight ahead at the center.</div>
                 </div>
               </div>
               <div class="capture-bar-track" aria-hidden="true">
@@ -298,7 +306,7 @@
             </div>
 
             <p class="panel-note">
-              Tip: You can tap any direction tile on the compass above to re-capture just that one direction. Calibration stays only on this tablet.
+              Tip: You can tap any direction tile above to re-capture just that one direction. Calibration stays only on this tablet.
             </p>
             <div class="button-row two-col">
               <button id="btnCalBack" class="btn btn-ghost" type="button">Previous</button>
@@ -316,18 +324,18 @@
             </div>
 
             <div id="testIdleBox">
-              <p class="panel-intro">
-                Runs a short randomized round (16 prompts: 2 per direction) to measure how accurately the camera separates her 8 directions. Stop anytime if she feels tired.
+              <p class="panel-intro" id="testIntroText">
+                Runs a short randomized round (12 prompts: 3 per direction) to measure how accurately the camera separates UP, RIGHT, DOWN, and LEFT. Stop anytime if she feels tired.
               </p>
               <button id="btnStartTest" class="btn btn-primary btn-block" type="button" disabled>
-                Start 16-Prompt Test
+                Start 12-Prompt Test
               </button>
             </div>
 
             <div id="testActiveBox" class="hidden">
               <div class="cal-step-box">
                 <div class="cal-step-header">
-                  <span class="cal-progress" id="testProgress">Prompt 1 of 16</span>
+                  <span class="cal-progress" id="testProgress">Prompt 1 of 12</span>
                   <span class="mono-value" id="testScoreLive">0 / 0</span>
                 </div>
                 <div class="cal-target-display">

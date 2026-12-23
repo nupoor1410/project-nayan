@@ -1,29 +1,86 @@
 /**
- * Project NAYAN — Phase 1 Eye Feature Extraction & Personal Classifier
+ * Project NAYAN — Phase 1 Eye Feature Extraction & Modular Direction Classifier
  *
  * Coordinate convention (user perspective, matching a mirrored preview):
- *   x < 0 => West  (her left)     x > 0 => East  (her right)
- *   y < 0 => North (up)           y > 0 => South (down)
+ *   x < 0 => LEFT  (W, her left)     x > 0 => RIGHT (E, her right)
+ *   y < 0 => UP    (N, upward)       y > 0 => DOWN  (S, downward)
+ *
+ * Modular direction architecture:
+ *   Default model uses 4 cardinal directions (UP, RIGHT, DOWN, LEFT) for
+ *   maximum reliability against downward-eyelid occlusion. Additional
+ *   directions (such as diagonals NE, SE, SW, NW or a 6-direction layout)
+ *   can be enabled via DIRECTION_PRESETS or passed as a custom direction array.
  *
  * All video stays in browser memory. Only compact numeric calibration stats
  * are optionally stored in localStorage.
  */
 
-export const DIRECTIONS_8 = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
-export const CALIBRATION_ORDER = ["C", "N", "NE", "E", "SE", "S", "SW", "W", "NW", "BLINK"];
-
+/**
+ * Canonical direction registry. Each entry defines its angle (in degrees,
+ * screen coordinates: 0° = RIGHT, +90° = DOWN, -90° = UP, ±180° = LEFT),
+ * caregiver-facing label, arrow glyph, and calibration instruction.
+ */
 export const DIRECTION_META = {
-  C:     { code: "C",     arrow: "•", label: "Center",     short: "Center",     hint: "Look comfortably straight ahead at the center." },
-  N:     { code: "N",     arrow: "↑", label: "North",      short: "Up",         hint: "Look upward (toward the top edge)." },
-  NE:    { code: "NE",    arrow: "↗", label: "Northeast",  short: "Up-Right",   hint: "Look up and to her right." },
-  E:     { code: "E",     arrow: "→", label: "East",       short: "Right",      hint: "Look to her right (screen right when mirrored)." },
-  SE:    { code: "SE",    arrow: "↘", label: "Southeast",  short: "Down-Right", hint: "Look down and to her right." },
-  S:     { code: "S",     arrow: "↓", label: "South",      short: "Down",       hint: "Look downward (toward the bottom edge)." },
-  SW:    { code: "SW",    arrow: "↙", label: "Southwest",  short: "Down-Left",  hint: "Look down and to her left." },
-  W:     { code: "W",     arrow: "←", label: "West",       short: "Left",       hint: "Look to her left (screen left when mirrored)." },
-  NW:    { code: "NW",    arrow: "↖", label: "Northwest",  short: "Up-Left",    hint: "Look up and to her left." },
-  BLINK: { code: "BLINK", arrow: "◡", label: "Closed Eyes", short: "Blink",     hint: "Gently close both eyes during capture." },
+  C:     { code: "C",     arrow: "•", label: "CENTER", short: "Center",     shortCode: "C",  angleDeg: null, hint: "Look comfortably straight ahead at the center." },
+  N:     { code: "N",     arrow: "↑", label: "UP",     short: "Up",         shortCode: "N",  angleDeg: -90,  hint: "Look upward toward the top edge." },
+  NE:    { code: "NE",    arrow: "↗", label: "UP-RIGHT", short: "Up-Right", shortCode: "NE", angleDeg: -45,  hint: "Look up and to her right." },
+  E:     { code: "E",     arrow: "→", label: "RIGHT",  short: "Right",      shortCode: "E",  angleDeg: 0,    hint: "Look to her right (screen right when mirrored)." },
+  SE:    { code: "SE",    arrow: "↘", label: "DOWN-RIGHT", short: "Down-Right", shortCode: "SE", angleDeg: 45, hint: "Look down and to her right." },
+  S:     { code: "S",     arrow: "↓", label: "DOWN",   short: "Down",       shortCode: "S",  angleDeg: 90,   hint: "Look downward toward the bottom edge." },
+  SW:    { code: "SW",    arrow: "↙", label: "DOWN-LEFT", short: "Down-Left", shortCode: "SW", angleDeg: 135, hint: "Look down and to her left." },
+  W:     { code: "W",     arrow: "←", label: "LEFT",   short: "Left",       shortCode: "W",  angleDeg: 180,  hint: "Look to her left (screen left when mirrored)." },
+  NW:    { code: "NW",    arrow: "↖", label: "UP-LEFT", short: "Up-Left",   shortCode: "NW", angleDeg: -135, hint: "Look up and to her left." },
+  BLINK: { code: "BLINK", arrow: "◡", label: "BLINK",  short: "Closed eyes", shortCode: "B", angleDeg: null, hint: "Gently close both eyes during capture." },
 };
+
+/**
+ * Reusable direction presets.
+ * Add your own preset here (e.g., a 6-direction chart matching her colour board)
+ * and pass its key or directions array to GazeClassifier.setActiveDirections().
+ */
+export const DIRECTION_PRESETS = {
+  cardinal4: {
+    id: "cardinal4",
+    name: "4-Direction (Recommended)",
+    description: "UP, RIGHT, DOWN, LEFT — widest separation and highest reliability",
+    directions: ["N", "E", "S", "W"],
+    testRepeatsPerDir: 3, // 12 total prompts
+  },
+  compass8: {
+    id: "compass8",
+    name: "8-Direction (With Diagonals)",
+    description: "Adds NE, SE, SW, NW — experimental; downward diagonals may overlap",
+    directions: ["N", "NE", "E", "SE", "S", "SW", "W", "NW"],
+    testRepeatsPerDir: 2, // 16 total prompts
+  },
+};
+
+export const DEFAULT_PRESET_ID = "cardinal4";
+export const DIRECTIONS_4 = DIRECTION_PRESETS.cardinal4.directions;
+export const DIRECTIONS_8 = DIRECTION_PRESETS.compass8.directions;
+
+/**
+ * Builds the ordered calibration step list for any active direction list.
+ */
+export function buildCalibrationOrder(directions = DIRECTIONS_4, includeBlink = true) {
+  const order = ["C", ...directions];
+  if (includeBlink) order.push("BLINK");
+  return order;
+}
+
+/**
+ * Resolves a preset id or custom direction code array into a validated list.
+ */
+export function resolveDirectionList(presetOrList) {
+  if (typeof presetOrList === "string" && DIRECTION_PRESETS[presetOrList]) {
+    return [...DIRECTION_PRESETS[presetOrList].directions];
+  }
+  if (Array.isArray(presetOrList)) {
+    const valid = presetOrList.filter((d) => DIRECTION_META[d] && DIRECTION_META[d].angleDeg !== null);
+    if (valid.length >= 2) return [...new Set(valid)];
+  }
+  return [...DIRECTIONS_4];
+}
 
 /**
  * MediaPipe FaceLandmarker 478-point indices (unmirrored anatomical convention).
@@ -52,11 +109,18 @@ export const EYE_LANDMARKS = {
   },
 };
 
-const STORAGE_KEY = "nayan_phase1_calibration_v1";
+const STORAGE_KEY = "nayan_phase1_calibration_v2";
+const LEGACY_STORAGE_KEY = "nayan_phase1_calibration_v1";
 const BLEND_SCALE = 0.14; // Keeps ARKit blendshapes roughly aligned with iris-ratio magnitude
 
 function dist2D(a, b) {
   return Math.hypot(a.x - b.x, a.y - b.y);
+}
+
+function angularDiffDeg(a, b) {
+  let diff = Math.abs(a - b) % 360;
+  if (diff > 180) diff = 360 - diff;
+  return diff;
 }
 
 /**
@@ -84,10 +148,10 @@ function measureSingleEye(landmarks, eyeDef, videoW, videoH) {
     return null;
   }
 
-  // Unit vector along eye corner baseline (points toward subject's left / West in unmirrored image)
+  // Unit vector along eye corner baseline (points toward subject's left / LEFT in unmirrored image)
   const ux = ax / eyeWidth;
   const uy = ay / eyeWidth;
-  // Perpendicular unit vector pointing downward (South) in image coordinates
+  // Perpendicular unit vector pointing downward (DOWN) in image coordinates
   const nx = -uy;
   const ny = ux;
 
@@ -96,7 +160,7 @@ function measureSingleEye(landmarks, eyeDef, videoW, videoH) {
   const ox = pIris.x - mx;
   const oy = pIris.y - my;
 
-  // Negate horizontal so user-perspective x<0 is West (her left) and x>0 is East (her right)
+  // Negate horizontal so user-perspective x<0 is LEFT (W) and x>0 is RIGHT (E)
   const dx = -((ox * ux + oy * uy) / eyeWidth);
   const dy = (ox * nx + oy * ny) / eyeWidth;
 
@@ -110,7 +174,6 @@ function measureSingleEye(landmarks, eyeDef, videoW, videoH) {
   const dVert = dist2D(rim[1], rim[3]);
   const irisWidthPx = (dHoriz + dVert) * 0.5;
 
-  // Also include a tight bounding box in normalized landmark coords for the magnified eye loupe
   const contourPx = eyeDef.contour.map(px);
   let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
   for (const pt of contourPx) {
@@ -182,12 +245,12 @@ export function extractEyeFeatures(landmarks, blendshapes, videoW, videoH) {
   let blendBlink = 0;
 
   if (hasBlend) {
-    // East (+): subject's right eye looks OUT, left eye looks IN
+    // RIGHT (+): subject's right eye looks OUT, left eye looks IN
     const bxR = bs.eyeLookOutRight - bs.eyeLookInRight;
     const bxL = bs.eyeLookInLeft - bs.eyeLookOutLeft;
     blendX = (bxR + bxL) * 0.5;
 
-    // South (+): looking DOWN minus UP
+    // DOWN (+): looking DOWN minus UP
     const byR = (bs.eyeLookDownRight || 0) - (bs.eyeLookUpRight || 0);
     const byL = (bs.eyeLookDownLeft || 0) - (bs.eyeLookUpLeft || 0);
     blendY = (byR + byL) * 0.5;
@@ -290,25 +353,42 @@ function computeStats(samples) {
 }
 
 /**
- * Manages neutral baseline, personal 9-point calibration, blink threshold,
- * and direction classification. Stores only compact numeric summaries locally.
+ * Manages neutral baseline, per-direction personal calibration, blink threshold,
+ * and direction classification for any configured subset of directions.
+ *
+ * By default, activeDirections is ["N", "E", "S", "W"] (UP, RIGHT, DOWN, LEFT).
+ * Saved class statistics are keyed by direction code, so switching between
+ * 4-direction and 8-direction (or custom layouts) preserves previously captured points.
  */
 export class GazeClassifier {
-  constructor() {
+  constructor(initialDirections = DIRECTIONS_4) {
+    this.activeDirections = resolveDirectionList(initialDirections);
     this.neutral = null;      // { dx, dy, blendX, blendY, ear }
-    this.classes = {};        // { C: stats, N: stats, ... }
+    this.classes = {};        // { C: stats, N: stats, E: stats, S: stats, W: stats, ... }
     this.blinkEar = null;     // { closedEar, openEar, threshold }
     this.deadzone = 0.035;
     this.manualBlinkLimit = 0.17;
     this.load();
   }
 
+  getActiveDirections() {
+    return [...this.activeDirections];
+  }
+
+  setActiveDirections(presetOrList) {
+    this.activeDirections = resolveDirectionList(presetOrList);
+  }
+
+  getRequiredClasses() {
+    return ["C", ...this.activeDirections];
+  }
+
   hasFullCalibration() {
-    return ["C", ...DIRECTIONS_8].every((k) => Boolean(this.classes[k]));
+    return this.getRequiredClasses().every((k) => Boolean(this.classes[k]));
   }
 
   calibratedCount() {
-    return ["C", ...DIRECTIONS_8].filter((k) => Boolean(this.classes[k])).length;
+    return this.getRequiredClasses().filter((k) => Boolean(this.classes[k])).length;
   }
 
   hasClass(code) {
@@ -332,7 +412,7 @@ export class GazeClassifier {
     if (code === "BLINK") {
       const closedEar = samples.reduce((acc, s) => acc + s.ear, 0) / samples.length;
       const openEar = this.classes.C?.earMean ?? this.neutral?.ear ?? 0.28;
-      // Sit 45% of the way from closed to open so partial downward gaze stays distinct
+      // Sit ~42% of the way from closed to open so partial downward gaze stays distinct
       const threshold = Math.max(0.08, Math.min(0.28, closedEar + (openEar - closedEar) * 0.42));
       this.blinkEar = { closedEar, openEar, threshold };
       this.manualBlinkLimit = Number(threshold.toFixed(2));
@@ -360,12 +440,22 @@ export class GazeClassifier {
     this.save();
   }
 
-  reset() {
+  reset(onlyActive = false) {
+    if (onlyActive) {
+      for (const k of this.getRequiredClasses()) {
+        delete this.classes[k];
+      }
+      this.neutral = null;
+      this.blinkEar = null;
+      this.save();
+      return;
+    }
     this.neutral = null;
     this.classes = {};
     this.blinkEar = null;
     try {
       localStorage.removeItem(STORAGE_KEY);
+      localStorage.removeItem(LEGACY_STORAGE_KEY);
     } catch {
       // Ignore storage errors (private mode, etc.)
     }
@@ -376,7 +466,7 @@ export class GazeClassifier {
   }
 
   /**
-   * Computes compass-plot relative vector (roughly scaled to [-1, 1] for display).
+   * Computes compass-plot relative vector (roughly centered around 0,0).
    */
   getRelativeVector(f) {
     const cx = this.classes.C ? this.classes.C.mean[0] : (this.neutral ? this.neutral.dx : 0);
@@ -388,22 +478,24 @@ export class GazeClassifier {
   }
 
   /**
-   * Estimates discrete direction (C or one of N, NE, E, SE, S, SW, W, NW).
+   * Estimates discrete direction strictly from the active direction set (+ Center).
+   * Works cleanly for 4-direction, 8-direction, or any custom angle layout.
    */
   classify(f, useCalibrated = true) {
     const { relDx, relDy } = this.getRelativeVector(f);
-    const calibratedKeys = Object.keys(this.classes);
+    const activeCalKeys = this.getRequiredClasses().filter((k) => Boolean(this.classes[k]));
+    const minCalRequired = Math.min(3, this.activeDirections.length);
 
-    // Personalized variance-weighted prototype matching once at least Center + 2 directions exist
-    if (useCalibrated && this.classes.C && calibratedKeys.length >= 4) {
+    // Personalized variance-weighted prototype matching once Center + active dirs are recorded
+    if (useCalibrated && this.classes.C && activeCalKeys.length >= minCalRequired + 1) {
       const v = vectorize(f);
       // Regularization floors prevent overly narrow variance on tiny samples from exploding
-      const floor = [0.0005, 0.0004, 0.0009, 0.0009];
-      // Slight extra weight on geometric iris position vs blendshapes
-      const axisWeight = [1.35, 1.35, 0.75, 0.85];
+      const floor = [0.0005, 0.0004, 0.0009, 0.0008];
+      // Slight extra weight on geometric iris position; blendY strongly supports DOWN vs CENTER
+      const axisWeight = [1.35, 1.35, 0.75, 1.0];
 
       const scored = [];
-      for (const code of calibratedKeys) {
+      for (const code of activeCalKeys) {
         const cls = this.classes[code];
         let sum = 0;
         for (let i = 0; i < 4; i++) {
@@ -418,7 +510,6 @@ export class GazeClassifier {
       const best = scored[0];
       const second = scored[1] || { dist: best.dist + 1 };
 
-      // Softmax-like confidence using relative distance gap
       const inv1 = Math.exp(-best.dist * 0.55);
       const inv2 = Math.exp(-second.dist * 0.55);
       const totalExp = scored.reduce((acc, s) => acc + Math.exp(-s.dist * 0.55), 0);
@@ -436,10 +527,10 @@ export class GazeClassifier {
       };
     }
 
-    // Raw uncalibrated fallback (relative to neutral baseline if set)
-    // Combine iris displacement with subtle vertical blendshape assist for downward gaze
+    // Raw uncalibrated angular fallback — automatically adapts to ANY active direction list!
+    // Combines geometric iris shift with blendshape vertical assist for downward gaze.
     const adjDx = relDx + (f.blendX - (this.neutral?.blendX || 0)) * BLEND_SCALE * 0.4;
-    const adjDy = relDy + (f.blendY - (this.neutral?.blendY || 0)) * BLEND_SCALE * 0.55;
+    const adjDy = relDy + (f.blendY - (this.neutral?.blendY || 0)) * BLEND_SCALE * 0.65;
     const mag = Math.hypot(adjDx, adjDy);
 
     if (mag < this.deadzone) {
@@ -453,28 +544,24 @@ export class GazeClassifier {
       };
     }
 
-    // Screen angle: 0° = East, +90° = South, -90° = North, ±180° = West
+    // Find closest configured direction angle (gives 90° sectors for 4-dir, 45° for 8-dir, etc.)
     const angleDeg = (Math.atan2(adjDy, adjDx) * 180) / Math.PI;
-    let direction = "E";
-    if (angleDeg >= -22.5 && angleDeg < 22.5) direction = "E";
-    else if (angleDeg >= 22.5 && angleDeg < 67.5) direction = "SE";
-    else if (angleDeg >= 67.5 && angleDeg < 112.5) direction = "S";
-    else if (angleDeg >= 112.5 && angleDeg < 157.5) direction = "SW";
-    else if (angleDeg >= -67.5 && angleDeg < -22.5) direction = "NE";
-    else if (angleDeg >= -112.5 && angleDeg < -67.5) direction = "N";
-    else if (angleDeg >= -157.5 && angleDeg < -112.5) direction = "NW";
-    else direction = "W";
+    const candidates = this.activeDirections
+      .map((code) => ({
+        code,
+        diff: angularDiffDeg(angleDeg, DIRECTION_META[code].angleDeg),
+      }))
+      .sort((a, b) => a.diff - b.diff);
 
-    // Distance from nearest sector boundary gives a rough directional confidence
-    const sectorCenter = { E: 0, SE: 45, S: 90, SW: 135, W: 180, NW: -135, N: -90, NE: -45 }[direction];
-    let diff = Math.abs(angleDeg - sectorCenter);
-    if (diff > 180) diff = 360 - diff;
-    const angleFactor = 1 - diff / 22.5;
+    const best = candidates[0];
+    const second = candidates[1] || { diff: 180 };
+    const halfSector = Math.max(10, (best.diff + second.diff) * 0.5);
+    const angleFactor = Math.max(0, 1 - best.diff / halfSector);
     const magFactor = Math.min(1, (mag - this.deadzone) / (this.deadzone * 1.4));
     const confidence = Math.max(0.15, Math.min(0.98, 0.45 + 0.35 * magFactor + 0.2 * angleFactor));
 
     return {
-      direction,
+      direction: best.code,
       confidence,
       margin: angleFactor,
       mode: "raw",
@@ -499,7 +586,8 @@ export class GazeClassifier {
 
   load() {
     try {
-      const raw = localStorage.getItem(STORAGE_KEY);
+      // Reuse legacy v1 calibration stats cleanly if present (all keyed by C/N/E/S/W/...)
+      const raw = localStorage.getItem(STORAGE_KEY) || localStorage.getItem(LEGACY_STORAGE_KEY);
       if (!raw) return;
       const parsed = JSON.parse(raw);
       if (parsed && typeof parsed === "object") {
@@ -519,13 +607,16 @@ export class GazeClassifier {
 /**
  * Formats numeric test records as CSV (contains NO images or video).
  */
-export function buildCsvExport(trials) {
+export function buildCsvExport(trials, presetId = DEFAULT_PRESET_ID) {
   const header = [
     "trial",
+    "model",
     "timestamp_iso",
     "target",
+    "target_label",
     "prev_target",
     "predicted",
+    "predicted_label",
     "correct",
     "confidence",
     "mode",
@@ -539,10 +630,13 @@ export function buildCsvExport(trials) {
   ];
   const rows = trials.map((t, i) => [
     i + 1,
+    presetId,
     t.timestampIso,
     t.target,
+    DIRECTION_META[t.target]?.label || t.target,
     t.prevTarget || "",
     t.predicted,
+    DIRECTION_META[t.predicted]?.label || t.predicted,
     t.correct ? 1 : 0,
     t.confidence.toFixed(3),
     t.mode,

@@ -1,17 +1,22 @@
 /**
  * Project NAYAN — Phase 1 Main Application Controller
  *
+ * Modular direction model: defaults to 4 cardinal directions (UP, RIGHT, DOWN, LEFT)
+ * for maximum reliability. Additional presets (such as compass8) can be switched
+ * via the tuning drawer or extended in eyeTracker.js without rewriting app logic.
+ *
  * Strictly local processing: video frames from getUserMedia are analyzed
  * in-memory by MediaPipe FaceLandmarker and never recorded or uploaded.
  */
 
 import {
-  CALIBRATION_ORDER,
-  DIRECTIONS_8,
+  DEFAULT_PRESET_ID,
   DIRECTION_META,
+  DIRECTION_PRESETS,
   EYE_LANDMARKS,
   FeatureSmoother,
   GazeClassifier,
+  buildCalibrationOrder,
   buildCsvExport,
   extractEyeFeatures,
 } from "./eyeTracker.js";
@@ -20,6 +25,7 @@ const MEDIAPIPE_PKG_URL = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@
 const MEDIAPIPE_WASM_URL = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.21/wasm";
 const FACE_LANDMARKER_MODEL_URL =
   "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/latest/face_landmarker.task";
+const MODEL_PREF_KEY = "nayan_phase1_model_v1";
 
 // DOM references
 const el = {
@@ -61,6 +67,7 @@ const el = {
   metricEar: document.getElementById("metricEar"),
   metricVec: document.getElementById("metricVec"),
 
+  modelSelect: document.getElementById("modelSelect"),
   smoothingSlider: document.getElementById("smoothingSlider"),
   smoothingValue: document.getElementById("smoothingValue"),
   deadzoneSlider: document.getElementById("deadzoneSlider"),
@@ -82,6 +89,7 @@ const el = {
   panelCalibrate: document.getElementById("panelCalibrate"),
   panelTest: document.getElementById("panelTest"),
 
+  liveIntroText: document.getElementById("liveIntroText"),
   btnSetCenter: document.getElementById("btnSetCenter"),
   btnGoCalibrate: document.getElementById("btnGoCalibrate"),
   btnResetCal: document.getElementById("btnResetCal"),
@@ -101,6 +109,7 @@ const el = {
   testIdleBox: document.getElementById("testIdleBox"),
   testActiveBox: document.getElementById("testActiveBox"),
   testResultBox: document.getElementById("testResultBox"),
+  testIntroText: document.getElementById("testIntroText"),
   btnStartTest: document.getElementById("btnStartTest"),
   testProgress: document.getElementById("testProgress"),
   testScoreLive: document.getElementById("testScoreLive"),
@@ -127,9 +136,14 @@ const dirTiles = new Map(
   Array.from(el.compassGrid.querySelectorAll(".dir-tile")).map((btn) => [btn.dataset.dir, btn])
 );
 
+// Active modular direction preset (defaults to cardinal4: UP, RIGHT, DOWN, LEFT)
+let activePresetId = loadSavedPresetId();
+let activePreset = DIRECTION_PRESETS[activePresetId] || DIRECTION_PRESETS[DEFAULT_PRESET_ID];
+let calibrationOrder = buildCalibrationOrder(activePreset.directions, true);
+
 // App state
 const smoother = new FeatureSmoother(0.45);
-const classifier = new GazeClassifier();
+const classifier = new GazeClassifier(activePreset.directions);
 
 let stream = null;
 let videoTrack = null;
@@ -166,6 +180,71 @@ let testIndex = 0;
 let testTrials = [];
 let testActive = false;
 let testHoldActive = null; // { startMs, durationMs, samples: [] }
+
+function loadSavedPresetId() {
+  try {
+    const saved = localStorage.getItem(MODEL_PREF_KEY);
+    if (saved && DIRECTION_PRESETS[saved]) return saved;
+  } catch {
+    // Ignore storage errors
+  }
+  return DEFAULT_PRESET_ID;
+}
+
+function savePresetId(presetId) {
+  try {
+    localStorage.setItem(MODEL_PREF_KEY, presetId);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function applyDirectionPreset(presetId, notify = false) {
+  const preset = DIRECTION_PRESETS[presetId] || DIRECTION_PRESETS[DEFAULT_PRESET_ID];
+  activePresetId = preset.id;
+  activePreset = preset;
+  calibrationOrder = buildCalibrationOrder(preset.directions, true);
+  classifier.setActiveDirections(preset.directions);
+  savePresetId(preset.id);
+
+  // Cancel any in-progress calibration or test cleanly
+  calCapture = null;
+  calIndex = 0;
+  testActive = false;
+  testHoldActive = null;
+  el.calCaptureFill.style.width = "0%";
+  el.btnCalCapture.disabled = !running;
+  el.btnCalCapture.textContent = "Capture (~1s)";
+  el.testActiveBox.classList.add("hidden");
+  el.testIdleBox.classList.remove("hidden");
+  el.testResultBox.classList.add("hidden");
+
+  // Update compass visibility for active preset
+  const activeSet = new Set(["C", ...preset.directions]);
+  const isFourDir = preset.directions.length === 4 && preset.directions.every((d) => ["N", "E", "S", "W"].includes(d));
+  el.compassGrid.classList.toggle("is-4dir", isFourDir);
+  for (const [code, tile] of dirTiles.entries()) {
+    const visible = activeSet.has(code);
+    tile.classList.toggle("is-diagonal", !visible);
+    tile.classList.remove("is-target", "is-active");
+  }
+
+  // Sync selector & copy
+  if (el.modelSelect) el.modelSelect.value = preset.id;
+  const labels = preset.directions.map((d) => DIRECTION_META[d].label).join(", ");
+  const totalPrompts = preset.directions.length * preset.testRepeatsPerDir;
+  el.liveIntroText.innerHTML = `Focused on <strong>${labels}</strong>. Confirm both irises lock cleanly in the zoom views above.`;
+  el.testIntroText.textContent = `Runs a short randomized round (${totalPrompts} prompts: ${preset.testRepeatsPerDir} per direction) to measure how accurately the camera separates ${labels}. Stop anytime if she feels tired.`;
+  el.btnStartTest.textContent = `Start ${totalPrompts}-Prompt Test`;
+
+  refreshCalibrationBadges();
+  if (currentMode === "calibrate") renderCalibrationStep();
+  else updateEdgeTargetCue(null);
+
+  if (notify) {
+    showBanner(`Switched to ${preset.name}: ${labels}. Existing saved direction samples were preserved.`, "info");
+  }
+}
 
 // Soft Web Audio cue
 let audioCtx = null;
@@ -274,7 +353,6 @@ function buildVideoConstraints(deviceId = null) {
     constraints.video.width = { ideal: 640 };
     constraints.video.height = { ideal: 480 };
   } else {
-    // Auto / Max: request high ideal without rejecting lower hardware ceilings
     constraints.video.width = { ideal: 1920 };
     constraints.video.height = { ideal: 1080 };
     constraints.video.frameRate = { ideal: 30 };
@@ -312,7 +390,6 @@ function inspectAndDisplayCapabilities(track) {
   const settings = track.getSettings ? track.getSettings() : {};
   const capabilities = track.getCapabilities ? track.getCapabilities() : null;
 
-  // Configure optional zoom slider ONLY if hardware/driver actually supports zoom
   if (capabilities && capabilities.zoom && typeof capabilities.zoom.max === "number" && capabilities.zoom.max > capabilities.zoom.min) {
     const z = capabilities.zoom;
     el.zoomSlider.min = z.min;
@@ -350,7 +427,6 @@ async function startCamera(deviceId = null) {
     try {
       stream = await navigator.mediaDevices.getUserMedia(buildVideoConstraints(deviceId));
     } catch (firstErr) {
-      // Fall back to minimal front-camera request if tablet rejects ideal constraints
       console.warn("Retrying with minimal front camera constraints:", firstErr);
       stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user" }, audio: false });
     }
@@ -461,7 +537,6 @@ function clearLoupe(ctx, canvas) {
 }
 
 function drawEyeOverlay(ctx, landmarks, eyeDef, eyeMeas, w, h) {
-  // Subtle eye contour polygon
   ctx.beginPath();
   eyeDef.contour.forEach((idx, i) => {
     const px = landmarks[idx].x * w;
@@ -474,7 +549,6 @@ function drawEyeOverlay(ctx, landmarks, eyeDef, eyeMeas, w, h) {
   ctx.lineWidth = Math.max(1.5, w / 640);
   ctx.stroke();
 
-  // Eye-corner baseline
   ctx.beginPath();
   ctx.moveTo(eyeMeas.outerPx.x, eyeMeas.outerPx.y);
   ctx.lineTo(eyeMeas.innerPx.x, eyeMeas.innerPx.y);
@@ -482,7 +556,6 @@ function drawEyeOverlay(ctx, landmarks, eyeDef, eyeMeas, w, h) {
   ctx.lineWidth = 1;
   ctx.stroke();
 
-  // Iris rim circle
   const r = eyeMeas.irisWidthPx * 0.5;
   ctx.beginPath();
   ctx.arc(eyeMeas.irisPx.x, eyeMeas.irisPx.y, Math.max(2, r), 0, Math.PI * 2);
@@ -490,7 +563,6 @@ function drawEyeOverlay(ctx, landmarks, eyeDef, eyeMeas, w, h) {
   ctx.lineWidth = Math.max(1.6, w / 520);
   ctx.stroke();
 
-  // Iris center dot
   ctx.beginPath();
   ctx.arc(eyeMeas.irisPx.x, eyeMeas.irisPx.y, Math.max(2, w / 360), 0, Math.PI * 2);
   ctx.fillStyle = "#facc15";
@@ -509,7 +581,7 @@ function drawMagnifiedLoupe(ctx, canvas, video, eyeMeas, mirrored) {
     return;
   }
 
-  // Crop box with generous padding around eye width, clamped inside frame bounds
+  // Clamp source crop inside frame bounds to avoid any Chromium drawImage quirk
   const cropW = Math.min(vw, Math.max(eyeMeas.eyeWidthPx * 1.55, 40));
   const cropH = Math.min(vh, cropW * (ch / cw));
   const clampedCropW = Math.min(cropW, cropH * (cw / ch));
@@ -528,7 +600,6 @@ function drawMagnifiedLoupe(ctx, canvas, video, eyeMeas, mirrored) {
 
   ctx.drawImage(video, sx, sy, clampedCropW, clampedCropH, 0, 0, cw, ch);
 
-  // Map video coordinates into loupe canvas coordinates
   const toLoupe = (pt) => ({
     x: ((pt.x - sx) / clampedCropW) * cw,
     y: ((pt.y - sy) / clampedCropH) * ch,
@@ -539,9 +610,8 @@ function drawMagnifiedLoupe(ctx, canvas, video, eyeMeas, mirrored) {
   const upper = toLoupe(eyeMeas.upperPx);
   const lower = toLoupe(eyeMeas.lowerPx);
   const iris = toLoupe(eyeMeas.irisPx);
-  const irisR = ((eyeMeas.irisWidthPx * 0.5) / cropW) * cw;
+  const irisR = ((eyeMeas.irisWidthPx * 0.5) / clampedCropW) * cw;
 
-  // Baseline & eyelid markers
   ctx.beginPath();
   ctx.moveTo(outer.x, outer.y);
   ctx.lineTo(inner.x, inner.y);
@@ -549,7 +619,6 @@ function drawMagnifiedLoupe(ctx, canvas, video, eyeMeas, mirrored) {
   ctx.lineWidth = 1.2;
   ctx.stroke();
 
-  // Corner & lid dots
   ctx.fillStyle = "#6ee7d8";
   for (const p of [outer, inner, upper, lower]) {
     ctx.beginPath();
@@ -557,7 +626,6 @@ function drawMagnifiedLoupe(ctx, canvas, video, eyeMeas, mirrored) {
     ctx.fill();
   }
 
-  // Iris circle + crisp crosshair
   ctx.beginPath();
   ctx.arc(iris.x, iris.y, Math.max(3, irisR), 0, Math.PI * 2);
   ctx.strokeStyle = "#facc15";
@@ -596,7 +664,6 @@ function drawCompassVector(relDx, relDy, isBlink) {
   vectorCtx.clearRect(0, 0, cw, ch);
   if (isBlink || !Number.isFinite(relDx) || !Number.isFinite(relDy)) return;
 
-  // Map roughly ±0.12 normalized displacement to outer compass ring
   const maxSpan = cw * 0.4;
   const nx = Math.max(-1, Math.min(1, relDx / 0.11));
   const ny = Math.max(-1, Math.min(1, relDy / 0.085));
@@ -604,7 +671,6 @@ function drawCompassVector(relDx, relDy, isBlink) {
   const py = ch * 0.5 + ny * maxSpan;
 
   vectorCtx.save();
-  // Soft tether from center
   vectorCtx.beginPath();
   vectorCtx.moveTo(cw * 0.5, ch * 0.5);
   vectorCtx.lineTo(px, py);
@@ -612,7 +678,6 @@ function drawCompassVector(relDx, relDy, isBlink) {
   vectorCtx.lineWidth = 3;
   vectorCtx.stroke();
 
-  // Live gaze dot
   vectorCtx.beginPath();
   vectorCtx.arc(px, py, 9, 0, Math.PI * 2);
   vectorCtx.fillStyle = "#ffffff";
@@ -630,26 +695,31 @@ function setActiveCompassTile(code) {
 }
 
 function refreshCalibrationBadges() {
+  const required = classifier.getRequiredClasses();
+  const total = required.length;
+  const count = classifier.calibratedCount();
+
   for (const [k, btn] of dirTiles.entries()) {
     btn.classList.toggle("is-calibrated", Boolean(classifier.classes[k]));
   }
-  const count = classifier.calibratedCount();
+
+  const modeLabel = `${activePreset.directions.length}-dir`;
   if (classifier.hasFullCalibration()) {
-    el.calibrationStatusChip.textContent = "Calibrated (9/9)";
+    el.calibrationStatusChip.textContent = `Calibrated (${count}/${total})`;
     el.calibrationStatusChip.className = "meta-chip is-calibrated";
-    el.modeDescription.textContent = "Personalized calibration active (saved locally on this tablet)";
+    el.modeDescription.textContent = `${modeLabel} personalized calibration active (saved locally)`;
   } else if (count >= 4 && classifier.classes.C) {
-    el.calibrationStatusChip.textContent = `Partial (${count}/9)`;
+    el.calibrationStatusChip.textContent = `Partial (${count}/${total})`;
     el.calibrationStatusChip.className = "meta-chip is-calibrated";
-    el.modeDescription.textContent = `Using ${count} calibrated positions · finish all 9 for best accuracy`;
+    el.modeDescription.textContent = `${modeLabel} · ${count}/${total} calibrated — finish all for best accuracy`;
   } else if (classifier.neutral) {
     el.calibrationStatusChip.textContent = "Centered";
     el.calibrationStatusChip.className = "meta-chip";
-    el.modeDescription.textContent = "Raw 8-direction estimate relative to your Center capture";
+    el.modeDescription.textContent = `${modeLabel} raw estimate relative to your Center capture`;
   } else {
     el.calibrationStatusChip.textContent = "Raw";
     el.calibrationStatusChip.className = "meta-chip";
-    el.modeDescription.textContent = "Uncalibrated mode · Tap “Set Center” while looking straight ahead";
+    el.modeDescription.textContent = `${modeLabel} mode · Tap “Set Center” while looking straight ahead`;
   }
 }
 
@@ -733,7 +803,6 @@ function handleCalibrationTick(now, raw) {
   el.btnCalCapture.textContent = "Capturing…";
 
   if (raw) {
-    // Allow closed-eye samples during BLINK; skip blink frames during directional captures
     if (calCapture.code === "BLINK" || !blinkActive) {
       calCapture.samples.push({ ...raw });
     }
@@ -762,14 +831,15 @@ function handleCalibrationTick(now, raw) {
     refreshCalibrationBadges();
     hideBanner();
 
-    if (calIndex < CALIBRATION_ORDER.length - 1) {
+    if (calIndex < calibrationOrder.length - 1) {
       calIndex++;
       renderCalibrationStep();
       if (calAutoMode) {
         beginCalibrationCapture(true);
       }
     } else {
-      showBanner("Calibration complete (9 directions + blink). Try Live view or run a Test Round!", "info");
+      const dirsLabel = activePreset.directions.map((d) => DIRECTION_META[d].label).join(", ");
+      showBanner(`Calibration complete (${dirsLabel} + BLINK). Try Live view or run a Test Round!`, "info");
       renderCalibrationStep();
     }
   }
@@ -807,7 +877,6 @@ function handleTestHoldTick(now, raw, cls) {
       return;
     }
 
-    // Majority vote prediction across captured hold frames
     const counts = {};
     for (const s of samples) counts[s.predicted] = (counts[s.predicted] || 0) + 1;
     const predicted = Object.entries(counts).sort((a, b) => b[1] - a[1])[0][0];
@@ -910,13 +979,12 @@ function loop() {
   latestRawFeature = raw;
   latestSmoothFeature = smooth;
 
-  // Draw overlays on main preview + magnified dual eye loupes
   drawEyeOverlay(overlayCtx, landmarks, EYE_LANDMARKS.right, raw.right, vw, vh);
   drawEyeOverlay(overlayCtx, landmarks, EYE_LANDMARKS.left, raw.left, vw, vh);
   drawMagnifiedLoupe(loupeLeftCtx, el.loupeLeft, el.video, raw.left, isMirrored);
   drawMagnifiedLoupe(loupeRightCtx, el.loupeRight, el.video, raw.right, isMirrored);
 
-  // Blink gate with small hysteresis + recovery pad (prevents post-blink "South" flicker)
+  // Blink gate with hysteresis + recovery pad (prevents post-blink "DOWN" flicker)
   const blinkThresh = classifier.getBlinkThreshold();
   if (!blinkActive && smooth.ear < blinkThresh) {
     blinkActive = true;
@@ -926,7 +994,6 @@ function loop() {
   }
   const inBlinkOrPad = blinkActive || now < blinkRecoveryUntil;
 
-  // Classify gaze direction
   const cls = classifier.classify(smooth, true);
   latestClassification = cls;
 
@@ -944,7 +1011,7 @@ function loop() {
   } else {
     const meta = DIRECTION_META[cls.direction];
     const confPct = Math.round(cls.confidence * 100);
-    el.viewportDirText.textContent = `${meta.arrow} ${meta.label.toUpperCase()}`;
+    el.viewportDirText.textContent = `${meta.arrow} ${meta.label}`;
     el.viewportDirSub.textContent = `${confPct}% · ${cls.mode}`;
     el.readoutDir.textContent = `${meta.arrow} ${meta.label}`;
     el.readoutDir.className = "readout-dir";
@@ -991,10 +1058,10 @@ function switchMode(mode) {
 }
 
 function renderCalibrationStep() {
-  const code = CALIBRATION_ORDER[calIndex];
+  const code = calibrationOrder[calIndex];
   const meta = DIRECTION_META[code];
   const doneMark = classifier.hasClass(code) ? " · Saved ✓" : "";
-  el.calProgress.textContent = `Step ${calIndex + 1} of ${CALIBRATION_ORDER.length}${doneMark}`;
+  el.calProgress.textContent = `Step ${calIndex + 1} of ${calibrationOrder.length}${doneMark}`;
   el.calTargetArrow.textContent = meta.arrow;
   el.calTargetName.textContent = meta.label;
   el.calTargetHint.textContent = meta.hint;
@@ -1010,7 +1077,7 @@ function beginCalibrationCapture(withCountdown = false) {
     showBanner("Face not currently detected. Please center her face before capturing.", "warn");
     return;
   }
-  const code = CALIBRATION_ORDER[calIndex];
+  const code = calibrationOrder[calIndex];
   calCapture = {
     code,
     startMs: performance.now(),
@@ -1023,17 +1090,20 @@ function beginCalibrationCapture(withCountdown = false) {
 
 // Test round helpers
 function buildTestQueue(directTransitions) {
-  // 2 prompts per each of the 8 directions = 16 total
-  const pool = [...DIRECTIONS_8, ...DIRECTIONS_8];
+  const dirs = activePreset.directions;
+  const repeats = activePreset.testRepeatsPerDir || 3;
+  const pool = [];
+  for (let r = 0; r < repeats; r++) {
+    pool.push(...dirs);
+  }
+
   const result = [];
   let attempts = 0;
-
-  while (pool.length > 0 && attempts < 200) {
+  while (pool.length > 0 && attempts < 240) {
     attempts++;
     const idx = Math.floor(Math.random() * pool.length);
     const candidate = pool[idx];
     const prev = result[result.length - 1];
-    // Avoid immediate duplicate back-to-back directions where possible
     if (prev && candidate === prev && pool.some((p) => p !== prev)) {
       continue;
     }
@@ -1043,7 +1113,6 @@ function buildTestQueue(directTransitions) {
   while (pool.length > 0) result.push(pool.pop());
 
   if (!directTransitions) {
-    // Interleave center neutral resets only if unchecked
     const expanded = [];
     for (const d of result) {
       expanded.push("C", d);
@@ -1074,7 +1143,7 @@ function renderTestPrompt() {
   el.testProgress.textContent = `Prompt ${testIndex + 1} of ${testQueue.length}`;
   el.testScoreLive.textContent = `${correctSoFar} / ${testTrials.length}`;
   el.testTargetArrow.textContent = meta.arrow;
-  el.testTargetName.textContent = code === "C" ? "Look Center" : `Look ${meta.label} (${meta.short})`;
+  el.testTargetName.textContent = code === "C" ? "Look CENTER" : `Look ${meta.label}`;
 
   for (const [k, tile] of dirTiles.entries()) {
     tile.classList.toggle("is-target", k === code);
@@ -1099,11 +1168,11 @@ function finishTestRound() {
   const pct = Math.round((correct / total) * 100);
 
   el.testAccuracyBig.textContent = `${pct}%`;
-  el.testSummaryText.textContent = `${correct} / ${total} matched`;
+  el.testSummaryText.textContent = `${correct} / ${total} matched (${activePreset.directions.length}-dir)`;
 
-  // Per-direction breakdown
+  const dirs = activePreset.directions;
   const stats = {};
-  for (const d of DIRECTIONS_8) stats[d] = { hit: 0, total: 0 };
+  for (const d of dirs) stats[d] = { hit: 0, total: 0 };
   for (const t of testTrials) {
     if (!stats[t.target]) stats[t.target] = { hit: 0, total: 0 };
     stats[t.target].total++;
@@ -1112,17 +1181,17 @@ function finishTestRound() {
 
   const weak = [];
   el.testPerDirGrid.innerHTML = "";
-  for (const d of DIRECTIONS_8) {
+  for (const d of dirs) {
     const s = stats[d];
     const cell = document.createElement("div");
     let cls = "per-dir-cell";
     if (s.total > 0) {
       const r = s.hit / s.total;
       cls += r === 1 ? " is-pass" : r >= 0.5 ? " is-mid" : " is-fail";
-      if (r < 1) weak.push(d);
+      if (r < 1) weak.push(DIRECTION_META[d].label);
     }
     cell.className = cls;
-    cell.innerHTML = `<strong>${d}</strong><span>${s.hit}/${s.total}</span>`;
+    cell.innerHTML = `<strong>${DIRECTION_META[d].label}</strong><span>${s.hit}/${s.total}</span>`;
     el.testPerDirGrid.appendChild(cell);
   }
 
@@ -1158,6 +1227,10 @@ el.resPreset.addEventListener("change", () => {
 
 el.cameraSelect.addEventListener("change", () => {
   if (stream) startCamera(el.cameraSelect.value);
+});
+
+el.modelSelect.addEventListener("change", () => {
+  applyDirectionPreset(el.modelSelect.value, true);
 });
 
 el.zoomSlider.addEventListener("input", async () => {
@@ -1247,15 +1320,14 @@ for (const btn of el.tabButtons) {
   btn.addEventListener("click", () => switchMode(btn.dataset.mode));
 }
 
-// Compass tile taps: in Calibrate mode jump directly to re-capture that direction
+// Compass tile taps: jump directly to re-capture that active direction
 for (const [code, tile] of dirTiles.entries()) {
   tile.addEventListener("click", () => {
-    const idx = CALIBRATION_ORDER.indexOf(code);
-    if (idx >= 0) {
-      calIndex = idx;
-      if (currentMode !== "calibrate") switchMode("calibrate");
-      else renderCalibrationStep();
-    }
+    const idx = calibrationOrder.indexOf(code);
+    if (idx < 0) return;
+    calIndex = idx;
+    if (currentMode !== "calibrate") switchMode("calibrate");
+    else renderCalibrationStep();
   });
 }
 
@@ -1265,13 +1337,14 @@ el.btnSetCenter.addEventListener("click", () => {
   classifier.setNeutralFromSample(latestRawFeature);
   playTone(660, 70, 0.04);
   refreshCalibrationBadges();
-  showBanner("Neutral center set. Ask her to look in all 8 directions to check responsiveness.", "info");
+  const dirsLabel = activePreset.directions.map((d) => DIRECTION_META[d].label).join(", ");
+  showBanner(`Neutral center set. Try looking ${dirsLabel} to check responsiveness.`, "info");
 });
 
 el.btnGoCalibrate.addEventListener("click", () => switchMode("calibrate"));
 
 function handleResetCalibration() {
-  classifier.reset();
+  classifier.reset(false);
   calIndex = 0;
   refreshCalibrationBadges();
   if (currentMode === "calibrate") renderCalibrationStep();
@@ -1295,7 +1368,7 @@ el.btnCalSkip.addEventListener("click", () => {
   el.calCaptureFill.style.width = "0%";
   el.btnCalCapture.disabled = !running;
   el.btnCalCapture.textContent = "Capture (~1s)";
-  calIndex = (calIndex + 1) % CALIBRATION_ORDER.length;
+  calIndex = (calIndex + 1) % calibrationOrder.length;
   renderCalibrationStep();
 });
 
@@ -1304,7 +1377,7 @@ el.btnCalBack.addEventListener("click", () => {
   el.calCaptureFill.style.width = "0%";
   el.btnCalCapture.disabled = !running;
   el.btnCalCapture.textContent = "Capture (~1s)";
-  calIndex = (calIndex - 1 + CALIBRATION_ORDER.length) % CALIBRATION_ORDER.length;
+  calIndex = (calIndex - 1 + calibrationOrder.length) % calibrationOrder.length;
   renderCalibrationStep();
 });
 
@@ -1327,13 +1400,19 @@ el.btnTestRecord.addEventListener("click", () => {
 el.btnTestStop.addEventListener("click", finishTestRound);
 
 el.btnExportCsv.addEventListener("click", () => {
-  const csv = buildCsvExport(testTrials);
-  downloadFile(csv, `nayan-phase1-test-${new Date().toISOString().slice(0, 10)}.csv`, "text/csv;charset=utf-8");
+  const csv = buildCsvExport(testTrials, activePresetId);
+  downloadFile(
+    csv,
+    `nayan-${activePresetId}-test-${new Date().toISOString().slice(0, 10)}.csv`,
+    "text/csv;charset=utf-8"
+  );
 });
 
 el.btnExportJson.addEventListener("click", () => {
   const payload = {
     app: "Project NAYAN — Phase 1",
+    model: activePresetId,
+    activeDirections: activePreset.directions,
     exportedAt: new Date().toISOString(),
     deviceHint: "Samsung Galaxy Tab S9 FE+",
     streamResolution: `${el.video.videoWidth}x${el.video.videoHeight}`,
@@ -1344,7 +1423,7 @@ el.btnExportJson.addEventListener("click", () => {
   };
   downloadFile(
     JSON.stringify(payload, null, 2),
-    `nayan-phase1-test-${new Date().toISOString().slice(0, 10)}.json`,
+    `nayan-${activePresetId}-test-${new Date().toISOString().slice(0, 10)}.json`,
     "application/json"
   );
 });
@@ -1355,5 +1434,5 @@ el.blinkSlider.value = classifier.getBlinkThreshold();
 el.blinkValue.textContent = classifier.getBlinkThreshold().toFixed(2);
 clearLoupe(loupeLeftCtx, el.loupeLeft);
 clearLoupe(loupeRightCtx, el.loupeRight);
-refreshCalibrationBadges();
+applyDirectionPreset(activePresetId, false);
 checkSecureContext();

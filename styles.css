@@ -721,6 +721,23 @@ body {
   gap: 10px;
 }
 
+.compass-grid.is-4dir .dir-tile.is-diagonal {
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.compass-grid.is-4dir .dir-tile {
+  border-radius: 18px;
+}
+
+.compass-grid.is-4dir .tile-arrow {
+  font-size: 1.75rem;
+}
+
+.compass-grid.is-4dir .tile-code {
+  font-size: 0.96rem;
+}
+
 .vector-canvas {
   position: absolute;
   inset: 0;
